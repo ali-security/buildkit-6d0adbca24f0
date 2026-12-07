@@ -187,6 +187,65 @@ func TestHTTPDefaultName(t *testing.T) {
 	ref = nil
 }
 
+func TestHTTPFilenameTraversal(t *testing.T) {
+	t.Parallel()
+	ctx := context.TODO()
+
+	tmpdir := t.TempDir()
+	hs, err := newHTTPSourceWithDir(t, tmpdir)
+	require.NoError(t, err)
+
+	resp := httpserver.Response{
+		Etag:    identity.NewID(),
+		Content: []byte("content1"),
+	}
+	server := httpserver.NewTestServer(map[string]httpserver.Response{
+		"/foo": resp,
+	})
+	defer server.Close()
+
+	id := &HTTPIdentifier{URL: server.URL + "/foo", Filename: "../../../escape"}
+
+	h, err := hs.Resolve(ctx, id, nil, nil)
+	require.NoError(t, err)
+
+	_, _, _, _, err = h.CacheKey(ctx, nil, 0)
+	require.NoError(t, err)
+
+	ref, err := h.Snapshot(ctx, nil)
+	require.NoError(t, err)
+	defer func() {
+		if ref != nil {
+			ref.Release(context.TODO())
+			ref = nil
+		}
+	}()
+
+	// the file must be written inside the snapshot with the path components stripped
+	dt, err := readFile(ctx, ref, "escape")
+	require.NoError(t, err)
+	require.Equal(t, []byte("content1"), dt)
+
+	// and nothing may be written outside of the snapshot directory
+	var found []string
+	err = filepath.Walk(tmpdir, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if fi.Name() == "escape" {
+			found = append(found, p)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.Len(t, found, 1, "unexpected files written: %v", found)
+	_, err = os.Lstat(filepath.Join(tmpdir, "escape"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	ref.Release(context.TODO())
+	ref = nil
+}
+
 func TestHTTPInvalidURL(t *testing.T) {
 	t.Parallel()
 	ctx := context.TODO()
@@ -307,8 +366,10 @@ func readFile(ctx context.Context, ref cache.ImmutableRef, fp string) ([]byte, e
 }
 
 func newHTTPSource(t *testing.T) (source.Source, error) {
-	tmpdir := t.TempDir()
+	return newHTTPSourceWithDir(t, t.TempDir())
+}
 
+func newHTTPSourceWithDir(t *testing.T, tmpdir string) (source.Source, error) {
 	snapshotter, err := native.NewSnapshotter(filepath.Join(tmpdir, "snapshots"))
 	if err != nil {
 		return nil, err
