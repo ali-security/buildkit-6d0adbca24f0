@@ -22,10 +22,6 @@ ARG ALPINE_VERSION=3.20
 ARG XX_VERSION=1.4.0
 ARG BUILDKIT_DEBUG
 
-# minio for s3 integration tests
-FROM minio/minio:${MINIO_VERSION} AS minio
-FROM minio/mc:${MINIO_MC_VERSION} AS minio-mc
-
 # xx is a helper for cross-compilation
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION} AS xx
 
@@ -40,6 +36,36 @@ RUN apk add --no-cache git
 FROM golatest AS gobuild-base
 RUN apk add --no-cache file bash clang lld musl-dev pkgconfig git make
 COPY --link --from=xx / /
+
+# minio for s3 integration tests
+# (the minio/minio and minio/mc images are no longer pullable, so the same
+# release tags are built from source)
+FROM gobuild-base AS minio
+ARG MINIO_VERSION
+ARG TARGETPLATFORM
+RUN --mount=target=/root/.cache,type=cache <<EOT
+  set -ex
+  CGO_ENABLED=0 xx-go install "github.com/minio/minio@${MINIO_VERSION}"
+  mkdir -p /opt/bin
+  if ! xx-info is-cross; then
+    mv /go/bin/minio /opt/bin/
+  else
+    mv /go/bin/*/minio /opt/bin/
+  fi
+EOT
+
+FROM gobuild-base AS minio-mc
+ARG MINIO_MC_VERSION
+ARG TARGETPLATFORM
+RUN --mount=target=/root/.cache,type=cache <<EOT
+  set -ex
+  CGO_ENABLED=0 xx-go install "github.com/minio/mc@${MINIO_MC_VERSION}"
+  if ! xx-info is-cross; then
+    mv /go/bin/mc /usr/bin/
+  else
+    mv /go/bin/*/mc /usr/bin/
+  fi
+EOT
 
 # delve for debug variant
 FROM gobuild-base AS dlv
@@ -329,7 +355,8 @@ ARG TARGETPLATFORM
 RUN --mount=target=/root/.cache,type=cache <<EOT
   set -ex
   xx-go install "gotest.tools/gotestsum@${GOTESTSUM_VERSION}"
-  xx-go install "github.com/wadey/gocovmerge@latest"
+  # gocovmerge has no go.mod: pin golang.org/x/tools so it is not resolved to a release needing a newer Go
+  (cd "$(mktemp -d)" && go mod init gocovmerge-build && go get github.com/wadey/gocovmerge@b5bfa59ec0adc420475f97f89b58045c721d761c golang.org/x/tools@v0.22.0 && xx-go install github.com/wadey/gocovmerge)
   mkdir /out
   if ! xx-info is-cross; then
     /go/bin/gotestsum --version

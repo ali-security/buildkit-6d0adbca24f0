@@ -5914,6 +5914,7 @@ func testBasicGhaCacheImportExport(t *testing.T, sb integration.Sandbox) {
 		workers.FeatureCacheImport,
 		workers.FeatureCacheBackendGha,
 	)
+	t.Skip("GitHub retired the Actions cache service v1 API, the only one this gha cache backend speaks")
 	runtimeToken := os.Getenv("ACTIONS_RUNTIME_TOKEN")
 	cacheURL := os.Getenv("ACTIONS_CACHE_URL")
 	if runtimeToken == "" || cacheURL == "" {
